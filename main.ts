@@ -19,6 +19,23 @@ function readUnsigned32BE(buffer: Buffer, offset: number): number {
   return buffer.readUInt32BE(offset);
 }
 
+// Standard CRC-32/IEEE (polynomial 0xedb88320), table generated at runtime.
+function crc32(buffer: Buffer): number {
+  const table: number[] = [];
+  for (let n = 0; n < 256; n++) {
+    let c = n;
+    for (let k = 0; k < 8; k++) {
+      c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    }
+    table[n] = c;
+  }
+  let crc = 0xffffffff;
+  for (const byte of buffer) {
+    crc = table[(crc ^ byte) & 0xff] ^ (crc >>> 8);
+  }
+  return (crc ^ 0xffffffff) >>> 0;
+}
+
 const scriptDir = resolve(import.meta.dirname ?? ".");
 const sourcePath = join(scriptDir, SOURCE_NAME);
 
@@ -61,6 +78,15 @@ const firstChunkType = delivered.subarray(12, 16).toString("ascii");
 
 if (firstChunkLength !== 13 || firstChunkType !== "IHDR") {
   fail("first chunk is not a 13-byte IHDR chunk");
+}
+
+// IHDR CRC covers the chunk type plus data (bytes 12..28);
+// the stored CRC is the next 4 bytes (29..32).
+const ihdrCrc = crc32(delivered.subarray(12, 29));
+const storedIhdrCrc = readUnsigned32BE(delivered, 29);
+
+if (ihdrCrc !== storedIhdrCrc) {
+  fail("IHDR chunk CRC mismatch: header data is corrupted");
 }
 
 const width = readUnsigned32BE(delivered, 16);
