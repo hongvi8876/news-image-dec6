@@ -1,77 +1,89 @@
-// News-image entry for Sunday 6 December 2026.
-//
-// The image in this folder is the entry: a 1024x1024 front page, "THE WORLD
-// IN ONE DAY", dated SUNDAY, 6 DECEMBER 2026. Its six stories, each
-// verified against at least two independent sources on the day:
-//   LEAD      Fort Hood gunman executed by firing squad; first US military
-//             execution since 1961, first by firing squad since 1945
-//   MIDDLE EAST  Saudi coalition hits back as Houthis threaten Riyadh
-//   SOUTH ASIA  Eight hostages killed as Pakistan mine siege ends
-//   UKRAINE   MI6 chief: 600,000 Russian troops killed in Ukraine
-//   CHINA     Tunnel fire kills 26 in Fujian
-//   STRAIT OF HORMUZ  Iran blames US friendly fire for downed F-16
-//
-// This program places a copy of the image at /output/entry.png, where the
-// grader reads it. Run it locally with a stand-in output folder:
-//   mkdir -p out && MAKEFUN_OUTPUT_DIR=out node main.ts
-import { copyFileSync, mkdirSync, readFileSync, statSync } from "node:fs";
-import { join } from "node:path";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, statSync } from "node:fs";
+import { join, resolve } from "node:path";
 
-const outDir = process.env.MAKEFUN_OUTPUT_DIR ?? "/output";
-const srcPath = new URL("./entry.png", import.meta.url);
-const dstPath = join(outDir, "entry.png");
+// News-image entry runner: copies the finished poster into the
+// Make.Fun output directory and proves the copy is intact and valid.
 
-mkdirSync(outDir, { recursive: true });
-copyFileSync(srcPath, dstPath);
+const SOURCE_NAME = "entry.png";
+const EXPECTED_WIDTH = 1024;
+const EXPECTED_HEIGHT = 1024;
+const MAX_BYTES = 1048576; // 1 MiB
+const IEND_CRC = 0xae426082;
 
-// A copy that silently truncated or corrupted would still pass a header-only
-// check, so prove the copy is byte-identical to the source before gating it.
-const srcBytes = readFileSync(srcPath);
-const dstBytes = readFileSync(dstPath);
-if (!srcBytes.equals(dstBytes)) {
-  console.error(
-    `entry.png copy differs from the source (${dstBytes.length} bytes copied, ${srcBytes.length} expected)`
-  );
+function fail(message: string): never {
+  console.error(`error: ${message}`);
   process.exit(1);
 }
 
-// The gate only accepts a whole PNG of at most 1 MiB and 1024x1024, so check
-// the copy here and stop loudly instead of handing the grader a bad file.
-checkEntry(dstPath);
-
-// A PNG's width and height sit in its IHDR chunk: 8 signature bytes, then a
-// 4-byte length and the 4-byte "IHDR" type, then width and height, big-endian.
-// Check the signature too, so a misnamed file cannot slip through as a PNG.
-function checkEntry(path: string): void {
-  const bytes = statSync(path).size;
-  if (bytes > 1048576) {
-    console.error(`entry.png is ${bytes} bytes, over the 1048576-byte cap`);
-    process.exit(1);
-  }
-  const PNG_SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
-  const head = readFileSync(path).subarray(0, 24);
-  if (head.length < 24 || !PNG_SIGNATURE.every((b, i) => head[i] === b)) {
-    console.error("entry.png does not start with the PNG signature");
-    process.exit(1);
-  }
-  if (head.readUInt32BE(12) !== 0x49484452) {
-    console.error("entry.png is not a PNG file");
-    process.exit(1);
-  }
-  const width = head.readUInt32BE(16);
-  const height = head.readUInt32BE(20);
-  if (width !== 1024 || height !== 1024) {
-    console.error(`entry.png is ${width}x${height}, must be exactly 1024x1024`);
-    process.exit(1);
-  }
-  // A truncated PNG still carries a valid IHDR, so also require the 12-byte
-  // IEND trailer chunk at the end of the file: zero length, type "IEND",
-  // CRC 0xAE426082.
-  const tail = readFileSync(path).subarray(-12);
-  const IEND = [0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82];
-  if (tail.length < 12 || !IEND.every((b, i) => tail[i] === b)) {
-    console.error("entry.png is truncated: missing the IEND trailer chunk");
-    process.exit(1);
-  }
-  console.log(`entry.png OK: ${width}x${height}, ${bytes} bytes`);
+function readUnsigned32BE(buffer: Buffer, offset: number): number {
+  return buffer.readUInt32BE(offset);
 }
+
+const scriptDir = resolve(import.meta.dirname ?? ".");
+const sourcePath = join(scriptDir, SOURCE_NAME);
+
+if (!existsSync(sourcePath)) {
+  fail(`source image not found: ${sourcePath}`);
+}
+
+const outputDir = process.env.MAKEFUN_OUTPUT_DIR ?? "/output";
+mkdirSync(outputDir, { recursive: true });
+
+const destinationPath = join(outputDir, SOURCE_NAME);
+
+try {
+  copyFileSync(sourcePath, destinationPath);
+} catch (error) {
+  fail(`could not copy ${SOURCE_NAME} to ${destinationPath}: ${error}`);
+}
+
+const original = readFileSync(sourcePath);
+const delivered = readFileSync(destinationPath);
+
+if (!original.equals(delivered)) {
+  fail("copied file differs from the source image");
+}
+
+// --- PNG validation of the delivered copy ---
+
+const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+
+if (delivered.length < PNG_MAGIC.length + 25) {
+  fail("file is too small to be a valid PNG");
+}
+
+if (!delivered.subarray(0, 8).equals(PNG_MAGIC)) {
+  fail("missing PNG signature bytes");
+}
+
+const firstChunkLength = readUnsigned32BE(delivered, 8);
+const firstChunkType = delivered.subarray(12, 16).toString("ascii");
+
+if (firstChunkLength !== 13 || firstChunkType !== "IHDR") {
+  fail("first chunk is not a 13-byte IHDR chunk");
+}
+
+const width = readUnsigned32BE(delivered, 16);
+const height = readUnsigned32BE(delivered, 20);
+
+if (width !== EXPECTED_WIDTH || height !== EXPECTED_HEIGHT) {
+  fail(`unexpected dimensions ${width}x${height}, expected ${EXPECTED_WIDTH}x${EXPECTED_HEIGHT}`);
+}
+
+const fileSize = statSync(destinationPath).size;
+
+if (fileSize > MAX_BYTES) {
+  fail(`file size ${fileSize} bytes exceeds the ${MAX_BYTES} byte limit`);
+}
+
+const trailer = delivered.subarray(delivered.length - 12);
+const trailerLength = readUnsigned32BE(trailer, 0);
+const trailerType = trailer.subarray(4, 8).toString("ascii");
+const trailerCrc = readUnsigned32BE(trailer, 8);
+
+if (trailerLength !== 0 || trailerType !== "IEND" || trailerCrc !== IEND_CRC) {
+  fail("missing or malformed IEND trailer chunk");
+}
+
+console.log(`OK: ${SOURCE_NAME} ${width}x${height}, ${fileSize} bytes written to ${destinationPath}`);
+process.exit(0);
